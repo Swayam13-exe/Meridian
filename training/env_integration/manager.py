@@ -48,9 +48,21 @@ ANCHOR_FIELDS = [
 
 class MeridianEnvironmentManager(EnvironmentManagerBase):
 
-    def __init__(self, envs, projection_f, config, task_pool: List[str] | None = None):
+    def __init__(self, envs, projection_f, config, task_pool: List[str] | None = None,
+                 task_names: List[str] | None = None):
         super().__init__(envs, projection_f, config)
         self.task_pool = task_pool or ["easy", "medium", "hard", "crisis"]
+        # The task each environment starts every episode with, in environment order.
+        # verl-agent forms a GRPO/GiGPO group from CONSECUTIVE environments (group_n in a
+        # row share one uid), so the members of a group must be given the same task.
+        # build_meridian_envs lays the names out that way; pass them in. Without them
+        # reset() falls back to cycling through the task pool by environment index, which
+        # puts different tasks inside one group (easy next to medium for group size 2).
+        self._task_names = list(task_names) if task_names is not None else None
+        if self._task_names is not None and len(self._task_names) != envs.num_envs:
+            raise ValueError(
+                f"task_names has {len(self._task_names)} entries but there are {envs.num_envs} environments"
+            )
         self.history_length = getattr(getattr(config, "env", object()), "history_length", 5)
         self._history: List[List[dict]] = []
         self._task_states: List[dict] = []
@@ -58,6 +70,8 @@ class MeridianEnvironmentManager(EnvironmentManagerBase):
 
     def reset(self, kwargs=None):
         task_names = kwargs.get("task_names") if kwargs else None
+        if task_names is None:
+            task_names = self._task_names
         if task_names is None:
             task_names = [self.task_pool[i % len(self.task_pool)] for i in range(self.envs.num_envs)]
 

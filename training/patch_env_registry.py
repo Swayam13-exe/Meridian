@@ -49,14 +49,14 @@ def _make_meridian_envs(config):
 
     task_pool = list(config.env.meridian.task_pool)
 
-    _envs, _ = build_meridian_envs(
+    _envs, _train_tasks = build_meridian_envs(
         seed=config.env.seed,
         env_num=config.data.train_batch_size,
         group_n=group_n,
         task_pool=task_pool,
         is_train=True,
     )
-    _val_envs, _ = build_meridian_envs(
+    _val_envs, _val_tasks = build_meridian_envs(
         seed=config.env.seed + 1000,
         env_num=config.data.val_batch_size,
         group_n=1,
@@ -65,8 +65,10 @@ def _make_meridian_envs(config):
     )
 
     projection_f = partial(meridian_projection)
-    envs = MeridianEnvironmentManager(_envs, projection_f, config, task_pool=task_pool)
-    val_envs = MeridianEnvironmentManager(_val_envs, projection_f, config, task_pool=task_pool)
+    # The task layout is passed in so that all members of one GRPO/GiGPO group (consecutive
+    # environments) get the same task; see MeridianEnvironmentManager.__init__.
+    envs = MeridianEnvironmentManager(_envs, projection_f, config, task_pool=task_pool, task_names=_train_tasks)
+    val_envs = MeridianEnvironmentManager(_val_envs, projection_f, config, task_pool=task_pool, task_names=_val_tasks)
     return envs, val_envs
 
 
