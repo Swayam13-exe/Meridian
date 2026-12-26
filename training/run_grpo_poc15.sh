@@ -28,7 +28,8 @@
 #
 # Settings you can override with environment variables (defaults are the proof-of-concept values):
 #   TOTAL_STEPS=15  CASES_PER_STEP=4  GROUP_SIZE=2  MAX_EPISODE_STEPS=20  VAL_CASES=4
-#   SEED=0  RUN_TAG=poc15  CKPT_ROOT=$HOME/meridian_runs  GPU_MEM_UTIL=0.3  ENGINE=vllm
+#   SEED=0  RUN_TAG=poc15  GPU_MEM_UTIL=0.3  ENGINE=vllm
+# CKPT_ROOT is required (no default): the script stops if it is not set.
 # Extra arguments are passed on to Hydra as overrides.
 
 set -euo pipefail
@@ -41,7 +42,9 @@ MAX_EPISODE_STEPS=${MAX_EPISODE_STEPS:-20}
 VAL_CASES=${VAL_CASES:-4}
 SEED=${SEED:-0}
 RUN_TAG=${RUN_TAG:-poc15}
-CKPT_ROOT=${CKPT_ROOT:-$HOME/meridian_runs}
+# CKPT_ROOT must be set on purpose. A default here once let a fresh Colab session start from step 0
+# in a folder that disappears with the session, while the real checkpoints sat on Drive.
+: "${CKPT_ROOT:?CKPT_ROOT is not set. Set it to the folder that holds your runs, for example /content/drive/MyDrive/meridian_runs}"
 GPU_MEM_UTIL=${GPU_MEM_UTIL:-0.3}
 ENGINE=${ENGINE:-vllm}
 export VLLM_ATTENTION_BACKEND=TRITON_ATTN
@@ -63,9 +66,14 @@ if has_checkpoint "$CKPT_DIR"; then
     # point, and cost another quarter of an hour of the session.
     prune_checkpoints "$CKPT_DIR"
     VAL_BEFORE=False
+    # The sampler restarts from its seed on every launch. With a fixed seed, the first step after each
+    # resume replays the previous session's first draw (seen in the GRPO run: steps 7, 11, 14 and 15
+    # were identical). So the seed moves on with the step we resume from.
+    ROLLOUT_SEED=$(( SEED + $(latest_step "$CKPT_DIR") ))
     echo "[run] $EXP: resuming from step $(latest_step "$CKPT_DIR") of $TOTAL_STEPS" | tee -a "$LOG_FILE"
 else
     VAL_BEFORE=True
+    ROLLOUT_SEED=$SEED
     echo "[run] $EXP: starting from step 0 of $TOTAL_STEPS" | tee -a "$LOG_FILE"
 fi
 
@@ -115,6 +123,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.enable_chunked_prefill=False \
     actor_rollout_ref.rollout.enforce_eager=True \
     actor_rollout_ref.rollout.free_cache_engine=False \
+    +actor_rollout_ref.rollout.seed=$ROLLOUT_SEED \
     actor_rollout_ref.rollout.val_kwargs.temperature=0.4 \
     actor_rollout_ref.rollout.val_kwargs.do_sample=True \
     actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=2 \

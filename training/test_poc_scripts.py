@@ -48,6 +48,7 @@ CHANGED_FROM_SMOKE = {
 }
 ADDED_TO_SMOKE = {
     "trainer.default_local_dir", "trainer.max_actor_ckpt_to_keep", "trainer.resume_mode", "trainer.total_training_steps",
+    "actor_rollout_ref.rollout.seed",
 }
 
 
@@ -180,6 +181,8 @@ class Sandbox:
             "FAKE_ARGS_FILE": self.args_file, "REAL_PYTHON": sys.executable,
         })
         env.update(extra_env or {})
+        for k in [k for k, v in env.items() if v is None]:
+            del env[k]
         if os.path.exists(self.args_file):
             os.remove(self.args_file)
         proc = subprocess.run(["bash", script, *extra_args], cwd=_repo_root, env=env, capture_output=True, text=True)
@@ -209,7 +212,7 @@ def test_first_launch_asks_for_the_baseline_validation_and_sets_up_the_run():
         assert "trainer.val_before_train=True" in args
         ckpt_dir = os.path.join(sb.run_dir(exp), "checkpoints")
         for want in ("data.train_batch_size=4", "data.val_batch_size=4", "env.rollout.n=2", "env.max_steps=20",
-                     "env.seed=0", "trainer.total_training_steps=15", "trainer.test_freq=15", "trainer.save_freq=1",
+                     "env.seed=0", "+actor_rollout_ref.rollout.seed=0", "trainer.total_training_steps=15", "trainer.test_freq=15", "trainer.save_freq=1",
                      "trainer.resume_mode=auto", f"trainer.experiment_name={exp}", f"trainer.default_local_dir={ckpt_dir}",
                      "actor_rollout_ref.rollout.gpu_memory_utilization=0.3"):
             assert want in args, f"{os.path.basename(script)}: missing {want}"
@@ -234,6 +237,7 @@ def test_a_second_launch_resumes_clears_leftovers_and_skips_the_baseline_validat
         assert left == ["global_step_2", "global_step_3"], left
         log = open(os.path.join(sb.run_dir(exp), "train.log")).read()
         assert "resuming from step 3 of 15" in log
+        assert "+actor_rollout_ref.rollout.seed=3" in args, "the sampler seed must move on with the resume step"
         sb.tmp.cleanup()
 
 
@@ -260,6 +264,41 @@ def test_environment_overrides_and_extra_arguments_reach_the_trainer():
     assert len(pd.read_parquet(os.path.join(sb.home, "data", "meridian_rehearsal", "train.parquet"))) == 4
     assert os.path.isdir(os.path.join(sb.ckpt_root, "grpo_rehearsal"))
     sb.tmp.cleanup()
+
+
+def test_the_sampler_seed_follows_the_seed_setting_and_the_resume_step():
+    sb = Sandbox()
+    _, args = sb.run(GRPO, {"SEED": "7"})
+    assert "+actor_rollout_ref.rollout.seed=7" in args and "env.seed=7" in args
+    sb.make_checkpoints("grpo_poc15", steps=[5, 6], tracker=6)
+    _, args = sb.run(GRPO, {"SEED": "7"})
+    assert "+actor_rollout_ref.rollout.seed=13" in args, "seed 7 resumed at step 6 should sample with seed 13"
+    assert "env.seed=7" in args, "the environment seed (task order, validation episodes) must stay fixed"
+    sb.tmp.cleanup()
+
+
+def test_two_resumes_from_different_steps_do_not_share_a_sampler_seed():
+    seeds = set()
+    for step in (6, 10, 13, 14):
+        sb = Sandbox()
+        sb.make_checkpoints("gigpo_poc15", steps=[step], tracker=step)
+        _, args = sb.run(GIGPO)
+        seeds.add(next(a for a in args if a.startswith("+actor_rollout_ref.rollout.seed=")))
+        sb.tmp.cleanup()
+    assert len(seeds) == 4, seeds
+
+
+def test_the_scripts_refuse_to_start_without_ckpt_root():
+    for script in (GRPO, GIGPO):
+        sb = Sandbox()
+        proc, args = sb.run(script, {"CKPT_ROOT": None})
+        assert proc.returncode != 0, "the script started without CKPT_ROOT"
+        assert "CKPT_ROOT" in proc.stderr, proc.stderr[-400:]
+        assert args is None, "the trainer was launched without CKPT_ROOT"
+        assert not os.path.exists(os.path.join(sb.home, "meridian_runs")), "a default run folder was created"
+        proc, args = sb.run(script, {"CKPT_ROOT": ""})
+        assert proc.returncode != 0 and args is None, "an empty CKPT_ROOT must be refused too"
+        sb.tmp.cleanup()
 
 
 def test_a_failing_trainer_fails_the_script():
@@ -336,6 +375,9 @@ if __name__ == "__main__":
         test_a_second_launch_resumes_clears_leftovers_and_skips_the_baseline_validation,
         test_a_tracker_that_points_nowhere_counts_as_a_fresh_start,
         test_environment_overrides_and_extra_arguments_reach_the_trainer,
+        test_the_sampler_seed_follows_the_seed_setting_and_the_resume_step,
+        test_two_resumes_from_different_steps_do_not_share_a_sampler_seed,
+        test_the_scripts_refuse_to_start_without_ckpt_root,
         test_a_failing_trainer_fails_the_script,
         test_runs_do_not_share_a_folder,
         test_prune_keeps_the_two_newest_complete_checkpoints_and_drops_unfinished_ones,
