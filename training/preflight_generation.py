@@ -52,7 +52,7 @@ nothink-512). The default `--settings all` includes both think-* settings, so fo
 fast check list just the settings you want.
 
 Metrics (per step unless noted):
-  fmt_valid     the response contained a parseable <action>{json}</action> block.
+  fmt_valid     the parser (env_integration/projection.py) read an action from the response.
                 This is what training logs as episode/valid_action_ratio.
   env_ok        of the format-valid steps, the fraction the environment accepted
                 (no "Last action FAILED"): valid JSON is not the same as a sensible move.
@@ -538,7 +538,7 @@ def summary_line(s: dict) -> str:
     ])
 
 OUTCOME_LEGEND = [
-    "  valid = a parseable <action>{json}</action>  |  cut_off = hit the token cap, no complete action  |  empty = blank reply",
+    "  valid = the parser read an action (near-misses included)  |  cut_off = hit the token cap, no complete action  |  empty = blank reply",
     "  no_tag = finished without ever writing <action>  |  unclosed = wrote <action> but never </action>",
     "  not_obj = tags around something other than a {...} object (e.g. a bare string)  |  bad_json = braces, but not JSON (e.g. single quotes)",
     "  no_type = valid JSON without a usable \"action_type\"",
@@ -753,7 +753,7 @@ def make_dry_run_generate_fn(seed: int) -> GenerateFn:
             elif r < 0.75:
                 gens.append(Generation('<action>"request_document:visa"</action>', "stop", 12, n_prompt))
             elif r < 0.90:
-                gens.append(Generation('<action>{"action_type": "request_document", "target": "visa"}' + _STRAY_CLOSER, "stop", 18, n_prompt))
+                gens.append(Generation('<action>{"action_type": "request_document", "target": "visa"' + _STRAY_CLOSER, "stop", 18, n_prompt))
             else:
                 gens.append(Generation("I think we should request the passport first.", "stop", 10, n_prompt))
         return gens

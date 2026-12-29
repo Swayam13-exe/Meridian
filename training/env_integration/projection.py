@@ -6,8 +6,9 @@ the environment understands.
 
 Split responsibility, on purpose:
   - THIS file only catches response-FORMAT problems: no <action> tag, or
-    the tag doesn't contain valid JSON with the right keys. Those cases
-    get flagged invalid (valid=0) so verl-agent's bookkeeping knows the
+    nothing after it that names a move. Clear near-misses are accepted (see
+    the two rules below the strict pattern). What is left
+    gets flagged invalid (valid=0) so verl-agent's bookkeeping knows the
     model failed to follow instructions, not just made a bad move.
   - Whether the *content* is a legal move (a real action_type, a sensible
     target) is the environment's job, not this file's. WorkforceEnv
@@ -29,7 +30,16 @@ import json
 import re
 from typing import List, Tuple
 
+# The exact format the prompt asks for. It is always tried first, so whatever parsed before the
+# near-miss rules below were added still parses to the same move.
 _ACTION_TAG = re.compile(r"<action>\s*(\{.*?\})\s*</action>", re.DOTALL)
+# Near-misses, measured on 868 responses of the untrained Qwen3-0.6B: the strict format accepted 39%,
+# rule 1 raised that to 62% and rules 1 and 2 to 79%.
+#   1. a complete JSON object straight after <action>, with the closing tag wrong or missing
+_OPEN_BEFORE_OBJECT = re.compile(r"<action>\s*(?=\{)")
+#   2. the two values written without braces: "request_document", "passport"
+#      (also "approve_hr", "target": "")
+_OPEN_BEFORE_PAIR = re.compile(r'<action>\s*"(\w+)"\s*,\s*(?:"target"\s*:\s*)?"([^"<>]*)"')
 
 
 def meridian_projection(text_actions: List[str]) -> Tuple[List[Tuple[str, str]], List[int]]:
@@ -53,21 +63,40 @@ def format_action(action_type: str, target: str = "") -> str:
 
 
 def _parse_one(text: str) -> Tuple[str, str, int]:
-    match = _ACTION_TAG.search(text)
-    if not match:
-        return "malformed_response", "", 0
+    strict = _ACTION_TAG.search(text)
+    if strict:
+        try:
+            move = _move_from(json.loads(strict.group(1)))
+        except json.JSONDecodeError:
+            move = None
+        if move:
+            return move[0], move[1], 1
 
-    try:
-        parsed = json.loads(match.group(1))
-    except json.JSONDecodeError:
-        return "malformed_response", "", 0
+    decoder = json.JSONDecoder()
+    for opening in _OPEN_BEFORE_OBJECT.finditer(text):
+        try:
+            parsed, _ = decoder.raw_decode(text, opening.end())
+        except json.JSONDecodeError:
+            continue
+        move = _move_from(parsed)
+        if move:
+            return move[0], move[1], 1
 
+    pair = _OPEN_BEFORE_PAIR.search(text)
+    if pair:
+        return pair.group(1), pair.group(2), 1
+
+    return "malformed_response", "", 0
+
+
+def _move_from(parsed: dict) -> Tuple[str, str] | None:
+    """(action_type, target) from a decoded object, or None if it does not name an action."""
     action_type = parsed.get("action_type")
     if not isinstance(action_type, str) or not action_type.strip():
-        return "malformed_response", "", 0
+        return None
 
     target = parsed.get("target", "")
     if not isinstance(target, str):
         target = str(target)
 
-    return action_type.strip(), target, 1
+    return action_type.strip(), target

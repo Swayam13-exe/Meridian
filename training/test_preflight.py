@@ -136,14 +136,20 @@ TAXONOMY_CASES = [
     ("I would request the passport first.", False, "no_action_tag"),
     ('<Action>{"action_type": "approve_hr"}</Action>', False, "no_action_tag"),    # tags are case-sensitive
     ('<action {"action_type": "approve_hr"}', False, "no_action_tag"),
-    ('<action>{"action_type": "request_document", "target": "visa"}' + STRAY_CLOSER, False, "unclosed_action"),
-    ('<action>{"action_type": "approve_hr"}', False, "unclosed_action"),
-    ('<action>{"action_type": "approve_hr"} </action', False, "unclosed_action"),
+    # near-misses the parser accepts: a complete object with the wrong or no closing tag, or two bare values
+    ('<action>{"action_type": "request_document", "target": "visa"}' + STRAY_CLOSER, False, "valid"),
+    ('<action>{"action_type": "approve_hr"}', False, "valid"),
+    ('<action>"request_document", "visa"</action>', False, "valid"),
+    # an object that is itself unfinished is still not an action
+    ('<action>{"action_type": "request_document", "target": "visa"' + STRAY_CLOSER, False, "unclosed_action"),
+    ('<action>{"action_type": "approve_hr"', False, "unclosed_action"),
+    ('<action>{"action_type": "approve_hr" </action', False, "unclosed_action"),
     ('<action>"request_document:visa"</action>', False, "not_an_object"),
     ("<action>request_document</action>", False, "not_an_object"),
     ("<action>[1, 2]</action>", False, "not_an_object"),
     ("<action></action>", False, "not_an_object"),
-    ('<action>{"action_type": "approve_hr"} extra</action>', False, "not_an_object"),
+    ('<action>{"action_type": "approve_hr"} extra</action>', False, "valid"),
+    ('<action>{"action_type": "approve_hr" extra</action>', False, "not_an_object"),
     ("<action>{'action_type': 'approve_hr'}</action>", False, "bad_json"),
     ('<action>{"action_type": "approve_hr",}</action>', False, "bad_json"),
     ("<action>{action_type: approve_hr}</action>", False, "bad_json"),
@@ -362,7 +368,7 @@ def test_failures_are_counted_once_and_examples_are_capped():
         ("", "stop"),                                                       # empty
         ("I would ask for the passport.", "stop"),                          # no_action_tag
         ("Maybe the visa.", "stop"),                                        # no_action_tag (a different text)
-        ('<action>{"action_type": "approve_hr"}' + STRAY_CLOSER, "stop"),   # unclosed_action
+        ('<action>{"action_type": "approve_hr"' + STRAY_CLOSER, "stop"),    # unclosed_action
         ('<action>"request_document:visa"</action>', "stop"),               # not_an_object
         ("<action>{'action_type': 'approve_hr'}</action>", "stop"),         # bad_json
         ('<action>{"target": "x"}</action>', "stop"),                       # no_action_type
