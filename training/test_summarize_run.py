@@ -104,6 +104,25 @@ def test_one_run_alone_and_a_log_without_steps():
         assert sr.main(["--gigpo", empty, "--out-dir", os.path.join(d, "o2")]) == 1
 
 
+def test_replayed_steps_are_flagged():
+    with tempfile.TemporaryDirectory() as d:
+        def line(step, reward, valid, amin, amax):
+            return (f"step:{step} - episode/reward/mean:{reward} - episode/valid_action_ratio:{valid} - "
+                    f"critic/advantages/min:{amin} - critic/advantages/max:{amax} - actor/kl_loss:0.01\n")
+        path = os.path.join(d, "train.log")
+        with open(path, "w") as f:
+            f.write(line(1, -1.64, 0.38, -1.24, 1.41) + line(2, -1.57, 0.40, -1.10, 1.10) +
+                    line(3, -1.64, 0.38, -1.24, 1.41) + line(4, -1.50, 0.35, -1.26, 1.40))
+        text = "\n".join(sr.run_table("GRPO", sr.parse_log(path)))
+        assert "repeat an earlier step" in text and "[3]" in text, text
+        assert sr.repeated_steps(sr.parse_log(path)) == [3]
+        # distinct steps are not flagged
+        with open(path, "w") as f:
+            f.write(line(1, -1.64, 0.38, -1.24, 1.41) + line(2, -1.57, 0.40, -1.10, 1.10))
+        assert sr.repeated_steps(sr.parse_log(path)) == []
+        assert "repeat an earlier step" not in "\n".join(sr.run_table("GRPO", sr.parse_log(path)))
+
+
 def test_missing_steps_are_reported():
     with tempfile.TemporaryDirectory() as d:
         steps = sr.parse_log(write_log(d, "m.log", [step_line(1, 0.0), step_line(2, 0.0), step_line(5, 0.0)]))
@@ -119,6 +138,7 @@ if __name__ == "__main__":
         test_trend_needs_ten_steps_and_compares_first_and_last_five,
         test_summary_and_files_for_two_runs,
         test_one_run_alone_and_a_log_without_steps,
+        test_replayed_steps_are_flagged,
         test_missing_steps_are_reported,
     ]
 

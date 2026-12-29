@@ -94,7 +94,31 @@ def run_table(name: str, steps: Dict[int, Dict[str, float]]) -> List[str]:
     missing = [s for s in range(1, (rows[-1] if rows else 0) + 1) if s not in rows]
     if missing:
         lines += ["", f"Steps with no log line (the run was cut off before they printed): {missing}"]
+    repeats = repeated_steps(steps)
+    if repeats:
+        lines += ["", f"Steps that repeat an earlier step's rollout numbers exactly (same reward, valid moves and advantage range): {repeats}. "
+                      "These are probably the same samples drawn again, so count them as one, and do not read them as learning."]
     return lines
+
+
+REPEAT_KEYS = ["episode/reward/mean", "episode/valid_action_ratio", "critic/advantages/min", "critic/advantages/max"]
+
+
+def repeated_steps(steps: Dict[int, Dict[str, float]]) -> List[int]:
+    """Steps whose reward, valid-move ratio and advantage range all equal an earlier step's, to the
+    precision of the log. Fresh samples do not do that; a replayed draw does (see the GRPO run, where
+    the first step after every resume repeated the first step of the previous session)."""
+    seen = set()
+    repeats = []
+    for s in training_steps(steps):
+        vals = tuple(steps[s].get(k) for k in REPEAT_KEYS)
+        if None in vals:
+            continue
+        key = tuple(round(v, 3) for v in vals)
+        if key in seen:
+            repeats.append(s)
+        seen.add(key)
+    return repeats
 
 
 def mean(values):
@@ -103,7 +127,7 @@ def mean(values):
 
 
 def trend(steps: Dict[int, Dict[str, float]], key: str, window: int = 5):
-    """(mean of the first `window` steps, mean of the last `window` steps), or None if fewer than 2*window steps."""
+    """(mean of the first window steps, mean of the last window steps), or None if fewer than 2*window steps."""
     rows = training_steps(steps)
     if len(rows) < 2 * window:
         return None

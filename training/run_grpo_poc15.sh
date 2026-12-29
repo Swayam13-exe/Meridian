@@ -47,6 +47,11 @@ RUN_TAG=${RUN_TAG:-poc15}
 : "${CKPT_ROOT:?CKPT_ROOT is not set. Set it to the folder that holds your runs, for example /content/drive/MyDrive/meridian_runs}"
 GPU_MEM_UTIL=${GPU_MEM_UTIL:-0.3}
 ENGINE=${ENGINE:-vllm}
+# Do NOT add actor_rollout_ref.rollout.seed here. verl copies every rollout setting whose name matches a vLLM
+# sampling argument into each request, so a seed would become a fixed per-request seed: identical prompts
+# would then get identical answers, within a group and from step to step (the 3-step GiGPO check showed it).
+# Known limit instead: the sampler restarts from its default seed on every launch, so the first step after a
+# resume can repeat the previous session's first draw. summarize_run.py flags such steps.
 export VLLM_ATTENTION_BACKEND=TRITON_ATTN
 
 EXP="grpo_${RUN_TAG}"
@@ -66,14 +71,9 @@ if has_checkpoint "$CKPT_DIR"; then
     # point, and cost another quarter of an hour of the session.
     prune_checkpoints "$CKPT_DIR"
     VAL_BEFORE=False
-    # The sampler restarts from its seed on every launch. With a fixed seed, the first step after each
-    # resume replays the previous session's first draw (seen in the GRPO run: steps 7, 11, 14 and 15
-    # were identical). So the seed moves on with the step we resume from.
-    ROLLOUT_SEED=$(( SEED + $(latest_step "$CKPT_DIR") ))
     echo "[run] $EXP: resuming from step $(latest_step "$CKPT_DIR") of $TOTAL_STEPS" | tee -a "$LOG_FILE"
 else
     VAL_BEFORE=True
-    ROLLOUT_SEED=$SEED
     echo "[run] $EXP: starting from step 0 of $TOTAL_STEPS" | tee -a "$LOG_FILE"
 fi
 
@@ -123,7 +123,6 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.enable_chunked_prefill=False \
     actor_rollout_ref.rollout.enforce_eager=True \
     actor_rollout_ref.rollout.free_cache_engine=False \
-    +actor_rollout_ref.rollout.seed=$ROLLOUT_SEED \
     actor_rollout_ref.rollout.val_kwargs.temperature=0.4 \
     actor_rollout_ref.rollout.val_kwargs.do_sample=True \
     actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=2 \
