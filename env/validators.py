@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from env.models import shown_name
+
 # Country rules embedded directly — avoids circular imports and JSON file reads
 # on every validation call. Mirrors fixtures/country_rules.json.
 _COUNTRY_RULES: dict[str, dict[str, Any]] = {
@@ -219,7 +221,7 @@ def validate_compliance_action(
     if country and country not in case_countries:
         return (
             False,
-            f"Country '{country}' is not part of this relocation case. "
+            f"Country '{shown_name(country)}' is not part of this relocation case. "
             f"Case countries: {case_countries}",
         )
 

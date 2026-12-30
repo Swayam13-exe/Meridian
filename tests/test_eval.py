@@ -14,6 +14,7 @@ Run with:
 
 from __future__ import annotations
 
+import copy
 import sys
 import os
 sys.path.insert(0, os.getcwd())
@@ -263,6 +264,127 @@ def test_legal_prereq_enforced():
 
 
 # ---------------------------------------------------------------------------
+# Test 8 — a move tried too early can still succeed later (every task)
+# ---------------------------------------------------------------------------
+
+def _docs(*names):
+    return [(verb, n) for n in names for verb in ("request_document", "verify_document")]
+
+
+WINNING_LINES = {
+    "easy": _docs("passport", "visa", "employment_letter", "work_permit") + [
+        ("approve_hr", ""), ("set_tax_id", "Germany"), ("set_payroll", "Germany"), ("finalize_case", "")],
+    "medium": _docs("passport", "visa", "employment_letter") + [
+        ("approve_hr", ""), ("approve_legal", ""), ("set_payroll", "Singapore"), ("set_pdpa", "Singapore"),
+        ("set_shadow_payroll", "Singapore"), ("finalize_case", "")],
+    "hard": _docs("passport", "visa", "employment_letter", "work_permit") + [
+        ("approve_hr", ""), ("approve_legal", ""), ("resolve_conflict", ""), ("approve_finance", ""),
+        ("set_tax_id", "Germany"), ("set_payroll", "Germany"), ("finalize_case", "")],
+    "crisis": _docs("passport", "employment_letter", "work_permit") + [
+        ("approve_hr", ""), ("acknowledge_regulatory_change", "")] + _docs("ict_permit") + [
+        ("approve_legal", ""), ("set_tax_id", "Germany"), ("set_payroll", "Germany"), ("finalize_case", "")],
+}
+
+
+def test_a_move_tried_too_early_can_still_succeed_later():
+    print("--- Test 8: Too-Early Moves Stay Open ---")
+    for task, line in WINNING_LINES.items():
+        too_early = set()
+        for start in range(len(line)):
+            for move in line[start + 1:]:
+                env = WorkforceEnv()
+                env.reset(task)
+                for atype, target in line[:start]:
+                    env.step(Action(action_type=atype, target=target))
+                if "document" in move[0] and move[1] not in env._state["documents"]:
+                    continue    # ict_permit joins the crisis case at step 8; before that the move is malformed, not early
+
+                # Try it twice before its turn: both tries are answered the same way
+                steps, deadline = env._steps_taken, env._state["deadline_days"]
+                tries = [env.step(Action(action_type=move[0], target=move[1])) for _ in range(2)]
+                if "success" in [t.info["result"] for t in tries]:
+                    continue    # not too early: this order is fine too, or the crisis event fired in between
+                assert tries[0].info["result"] == tries[1].info["result"] != "repeated_action", (task, move, tries[1].info)
+                assert tries[0].reward == tries[1].reward < 0, (task, move, [t.reward for t in tries])
+                assert (env._steps_taken, env._state["deadline_days"]) == (steps + 2, deadline - 2), (task, move)
+                too_early.add(move[0])
+
+                for later in line[start:]:
+                    res = env.step(Action(action_type=later[0], target=later[1]))
+                    assert res.info["result"] == "success", (task, move, later, res.info)
+                assert res.observation.state.status == "success", (task, move)
+        expected = {"finalize_case", "verify_document"} | ({"acknowledge_regulatory_change"} if task == "crisis" else set())
+        assert expected <= too_early, (task, too_early)
+        print(f"  {task}: {sorted(too_early)}")
+    print("  PASSED ✓\n")
+
+
+# ---------------------------------------------------------------------------
+# Test 9 — violations are penalised every time but scored as before
+# ---------------------------------------------------------------------------
+
+def test_repeated_violations_are_penalised_but_graded_once():
+    print("--- Test 9: Repeated Violations ---")
+    from env.graders import grade
+    env = WorkforceEnv()
+    env.reset("hard")
+    scores = []
+    for _ in range(3):
+        res = env.step(Action(action_type="set_tax_id", target="UAE"))
+        assert (res.info["result"], res.reward) == ("rule_violation", -0.3), res.info
+        env._state["departments"].update(HR=True, Legal=True, Finance=True)   # lift the score off the floor
+        env._state["compliance"].update(tax_id=False, payroll=True)
+        env._state["conflicts"][0]["resolved"] = True
+        scores.append(grade("hard", env._state))
+    assert env._state["previous_actions"] == ["set_tax_id:UAE"]
+    # 0.06 + 0.08 + 0.08 + 0.05 + 0.08, minus 0.25 for the UAE tax trap and 0.03 for one junk action
+    assert scores == [0.07] * 3, scores
+
+    # What succeeded, and what was malformed, stays locked
+    env.reset("easy")
+    for atype, target, first in (("approve_hr", "", "success"), ("request_document", "degree_certificate", "invalid_action")):
+        results = [env.step(Action(action_type=atype, target=target)).info["result"] for _ in range(2)]
+        assert results == [first, "repeated_action"], (atype, results)
+    # and a new episode starts with nothing locked
+    env.reset("easy")
+    assert env.step(Action(action_type="approve_hr", target="")).info["result"] == "success"
+    print("  PASSED ✓\n")
+
+
+# ---------------------------------------------------------------------------
+# Test 10 — the list of available actions agrees with the validator
+# ---------------------------------------------------------------------------
+
+def test_the_rule_tables_agree_on_compliance():
+    print("--- Test 10: Rule Tables Agree ---")
+    import json
+    from env.rules import COUNTRY_RULES
+    from env.validators import _COUNTRY_RULES as VALIDATOR_RULES
+    with open("fixtures/country_rules.json", encoding="utf-8") as f:
+        fixture = json.load(f)
+    for country, rules in COUNTRY_RULES.items():
+        for flag in ("requires_tax_id", "requires_payroll", "requires_pdpa", "requires_shadow_payroll"):
+            assert rules[flag] == VALIDATOR_RULES[country][flag] == fixture[country][flag], (country, flag)
+        assert rules["compliance_items"] == fixture[country]["compliance_items"], country
+
+    # so no compliance move on the list is ever a rule violation
+    for task, line in WINNING_LINES.items():
+        for n in range(len(line)):
+            env = WorkforceEnv()
+            env.reset(task)
+            for atype, target in line[:n]:
+                env.step(Action(action_type=atype, target=target))
+            for listed in env._get_available_actions():
+                atype, _, target = listed.partition(":")
+                if not atype.startswith("set_"):
+                    continue
+                probe = copy.deepcopy(env)
+                result = probe.step(Action(action_type=atype, target=target)).info["result"]
+                assert result != "rule_violation", (task, n, listed)
+    print("  PASSED ✓\n")
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -275,6 +397,9 @@ if __name__ == "__main__":
         test_grader_score_range,
         test_repeat_action_penalty,
         test_legal_prereq_enforced,
+        test_a_move_tried_too_early_can_still_succeed_later,
+        test_repeated_violations_are_penalised_but_graded_once,
+        test_the_rule_tables_agree_on_compliance,
     ]
 
     passed = 0

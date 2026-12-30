@@ -22,6 +22,7 @@ All models use Pydantic v2 syntax exclusively.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -252,6 +253,28 @@ class WorkforceState(BaseModel):
 # Action model
 # ---------------------------------------------------------------------------
 
+# The model writes action types and targets freely, and they come back in its next prompts (history,
+# last result, error messages). There they are JSON-encoded, which makes them plain ASCII, and take up
+# at most this many characters. No real name is longer, so only invented ones are cut.
+# For display only: actions are always parsed, executed and recorded with the full name.
+MAX_SHOWN_CHARS = 40
+
+
+def cut_name(name: str) -> str:
+    """The longest start of `name` whose JSON encoding fits in MAX_SHOWN_CHARS. Cutting between
+    characters of the name, not of the encoding, never splits an escape sequence."""
+    used = 0
+    for i, char in enumerate(name):
+        used += len(json.dumps(char)) - 2       # without the quotes
+        if used > MAX_SHOWN_CHARS:
+            return name[:i]
+    return name
+
+
+def shown_name(name: str) -> str:
+    """`name` as error messages quote it: cut, and encoded the way the history writes it."""
+    return json.dumps(cut_name(name))[1:-1]
+
 
 class Action(BaseModel):
     """
@@ -294,6 +317,11 @@ class Action(BaseModel):
     @classmethod
     def target_strip(cls, v: str) -> str:
         return v.strip() if v else ""
+
+    def to_shown_key(self) -> str:
+        """to_key() for messages: each name as shown_name() writes it."""
+        shown = [shown_name(self.action_type)] + ([shown_name(self.target)] if self.target else [])
+        return ":".join(shown)
 
     def to_key(self) -> str:
         """Return 'action_type:target' string for repeat detection."""

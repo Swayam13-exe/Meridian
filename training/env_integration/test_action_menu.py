@@ -39,13 +39,15 @@ TASKS = ["easy", "medium", "hard", "crisis"]
 ACTIONS_PREFIX = "Available actions: "
 
 # SHA-256 of the 1728 prompts of filtered_prompts() below, computed with the code from before action_menu
-# existed. If you change the prompt wording ON PURPOSE, recompute it; otherwise a mismatch is a bug.
-FILTERED_PROMPTS_SHA256 = "b84d6eee9160f68940486887a80e3ed0f23ebc3984a9a1fa1cd1b7cc93e993d1"
+# existed, plus one later fix: the medium task no longer lists set_tax_id:Singapore. The moves played there
+# contain no rule violations: how a repeated one is answered was changed later, too.
+# If you change the prompt wording ON PURPOSE, recompute it; otherwise a mismatch is a bug.
+FILTERED_PROMPTS_SHA256 = "b5d1decb4b2623eb87d2b2f1b222c95f339b841e6531e51b185c313523a9373c"
 
 NOISE = ["no action here", '<action>{"action_type": "dance", "target": ""}</action>',
-         '<action>{"action_type": "finalize_case", "target": ""}</action>',
+         '<action>{"action_type": "approve_legal", "target": ""}</action>',
          '<action>{"action_type": "request_document", "target": "visa"}</action>',
-         '<action>{"action_type": "set_tax_id", "target": "UAE"}</action>']
+         '<action>{"action_type": "verify_document", "target": "visa"}</action>']
 
 NO_TARGET = {"approve_hr", "approve_legal", "approve_finance", "resolve_conflict",
              "acknowledge_regulatory_change", "finalize_case"}

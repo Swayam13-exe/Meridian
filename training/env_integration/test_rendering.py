@@ -220,6 +220,88 @@ def test_history_shows_each_move_as_the_model_wrote_it():
     assert 'pass\\nport \\"x\\"' in obs["text"][0], "the target is shown JSON-escaped, on one line"
 
 
+def test_long_names_are_cut_to_40_characters_wherever_they_are_shown():
+    fits, long = "x" * 40, "x" * 40 + "TAIL"
+    script = [      # (action_type, target): together they reach every message that quotes a name
+        (long, long),                       # Unknown action_type
+        ("request_document", long),         # Unknown document
+        ("set_payroll", long),              # Country ... is not part of this case
+        ("finalize_case", long),            # finalize_case target must be ...
+        ("finalize_case", long),            # Action ... already performed
+    ]
+    for a_type, target in script:
+        assert meridian_projection([reply(a_type, target)]) == ([(a_type, target)], [1]), "the parser must not cut"
+
+    manager, obs, _ = make_manager(["easy", "easy"])
+    for n, (a_type, target) in enumerate(script, start=1):
+        cut = (a_type[:40], target[:40])
+        # environment 0 gets the long names, environment 1 the same names already cut: the prompts must agree
+        obs, rewards, _, infos = manager.step([reply(a_type, target), reply(*cut)])
+        assert infos[0]["raw_observation"]["last_action_error"], (a_type, "was expected to fail")
+        assert obs["text"][0] == obs["text"][1] and rewards[0] == rewards[1], (n, a_type)
+        assert "TAIL" not in obs["text"][0] and fits in obs["text"][0].split("CURRENT STEP")[1], (n, a_type)
+        shown = [e for _, e, _ in history_entries(obs["text"][0])][-1]
+        assert (shown["action_type"], shown["target"]) == cut
+    # what was executed and recorded is the full name
+    recorded = infos[0]["raw_observation"]["state"]["previous_actions"]
+    assert "finalize_case:" + long in recorded and "set_payroll:" + long in recorded, recorded
+
+
+# (name, the way every prompt shows it). An emoji is two \\uXXXX codes, 12 characters that belong together.
+ENCODED_NAMES = [
+    ("caf" + chr(0xE9), "caf\\u00e9"),
+    (chr(0x4E2D) * 40, "\\u4e2d" * 6),                              # 6 x 6 = 36: a seventh does not fit
+    ("x" * 35 + chr(0x4E2D), "x" * 35),                            # 35 + 6 = 41: dropped whole
+    ("x" * 34 + chr(0x4E2D) + "yz", "x" * 34 + "\\u4e2d"),          # exactly 40
+    (chr(0x1F600) * 4, "\\ud83d\\ude00" * 3),                      # 36: half an emoji would still fit, and is not shown
+    ("x" * 39 + '"y', "x" * 39),                                   # an escaped quote needs two characters
+    ("a\nb", "a\\nb"),
+    (chr(0xD83D), "\\ud83d"),                                      # half an emoji on its own: not valid Unicode
+    ("visa" + chr(0xDE00) * 9, "visa" + "\\ude00" * 6),
+]
+
+
+def tokenize(text):
+    """Raises on text a tokenizer cannot take. Uses the library behind the Qwen tokenizer where it is installed."""
+    text.encode("utf-8")
+    try:
+        from tokenizers import Tokenizer, models, pre_tokenizers
+    except ImportError:
+        return
+    tokenizer = Tokenizer(models.BPE(unk_token="?", vocab={"?": 0}, merges=[]))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel()
+    assert tokenizer.encode(text).ids
+
+
+def test_non_ascii_names_and_broken_escapes_are_shown_encoded_and_tokenize():
+    for name, shown in ENCODED_NAMES:
+        assert len(shown) <= 40 and json.loads(f'"{shown}"') == name[:len(json.loads(f'"{shown}"'))], shown
+        for a_type, target, quoted in [
+            (name, name, f"Unknown action_type '{shown}'."),
+            ("request_document", name, f"Unknown document '{shown}'."),
+            ("set_payroll", name, f"Country '{shown}' is not part"),
+            ("finalize_case", name, f"got '{shown}'"),
+            ("finalize_case", name, f"Action 'finalize_case:{shown}' already performed."),
+        ]:
+            manager, _, _ = make_manager(["easy"])
+            answer = "<action>" + json.dumps({"action_type": a_type, "target": target}) + "</action>"
+            assert meridian_projection([answer]) == ([(a_type, target)], [1]), "the parser must not cut"
+            for _ in range(2 if "already" in quoted else 1):
+                obs, _, _, _ = manager.step([answer])
+            prompt = obs["text"][0]
+            tokenize(prompt)
+            assert prompt.isascii(), "a model-written character reached the prompt unencoded"
+            shown_type = shown if a_type == name else a_type
+            assert f'{{"action_type": "{shown_type}", "target": "{shown}"}}\nResult: Last action FAILED: ' in prompt, (a_type, shown)
+            assert prompt.count(quoted) == 2, (quoted, "expected in the history and in the last result")
+
+
+def test_two_long_names_with_the_same_start_are_different_actions():
+    manager, _, _ = make_manager(["easy"])
+    results = [manager.step([reply("finalize_case", "x" * 40 + end)])[3][0]["result"] for end in ("A", "B", "A")]
+    assert results == ["invalid_action", "invalid_action", "repeated_action"], results
+
+
 def test_history_window_keeps_only_the_most_recent_moves():
     manager, obs, _ = make_manager(["easy"], history_length=3)
     for text in [reply("approve_hr"), reply("request_document", "passport"), reply("request_document", "visa"),
@@ -257,6 +339,9 @@ if __name__ == "__main__":
         test_the_prompt_asks_for_the_same_shape_it_shows,
         test_every_listed_move_is_json_and_answerable_verbatim,
         test_history_shows_each_move_as_the_model_wrote_it,
+        test_long_names_are_cut_to_40_characters_wherever_they_are_shown,
+        test_non_ascii_names_and_broken_escapes_are_shown_encoded_and_tokenize,
+        test_two_long_names_with_the_same_start_are_different_actions,
         test_history_window_keeps_only_the_most_recent_moves,
         test_json_braces_do_not_break_the_templates,
     ]

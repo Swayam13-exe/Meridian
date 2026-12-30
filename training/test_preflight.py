@@ -817,10 +817,10 @@ def test_random_baseline_measures_the_requested_mode_and_move_cap():
     easy = baseline(["easy"], 15, "filtered")
     assert easy == {"per_task": {"easy": 1.0}, "overall": 1.0, "episodes_per_task": 200}
     assert baseline(["easy"], 11, "filtered")["overall"] == 0.0
-    both = baseline(["easy", "medium"], 15, "filtered")
-    assert 0.1 < both["per_task"]["medium"] < 0.45, both
-    assert abs(both["overall"] - (1.0 + both["per_task"]["medium"]) / 2) < 1e-9
-    assert both == baseline(["easy", "medium"], 15, "filtered"), "the baseline must be reproducible"
+    both = baseline(["easy", "crisis"], 15, "filtered")
+    assert 0.15 < both["per_task"]["crisis"] < 0.45, both
+    assert abs(both["overall"] - (1.0 + both["per_task"]["crisis"]) / 2) < 1e-9
+    assert both == baseline(["easy", "crisis"], 15, "filtered"), "the baseline must be reproducible"
     assert baseline(["easy", "medium"], 20, "full")["overall"] < 0.02
 
 def test_action_menu_flag_end_to_end():

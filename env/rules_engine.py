@@ -107,7 +107,7 @@ _DEFAULT_COUNTRY_RULES: dict[str, Any] = {
         "requires_visa":            True,
         "correct_visa":             "Employment Pass",
         "visa_options":             ["Employment Pass", "S Pass", "Work Permit"],
-        "requires_tax_id":          True,
+        "requires_tax_id":          False,
         "tax_authority":            "Inland Revenue Authority of Singapore",
         "requires_payroll":         True,
         "requires_local_contract":  True,
@@ -123,7 +123,6 @@ _DEFAULT_COUNTRY_RULES: dict[str, Any] = {
             "employment_letter"
         ],
         "compliance_items": [
-            "tax_id",
             "payroll",
             "pdpa",
             "shadow_payroll"

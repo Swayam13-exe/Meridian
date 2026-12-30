@@ -26,6 +26,7 @@ from env.models import (
     Observation,
     StepResult,
     WorkforceState,
+    shown_name,
 )
 from env.reward import REWARDS, compute_reward
 from env.rules import COUNTRY_RULES, DEPARTMENT_DEPENDENCIES
@@ -120,6 +121,7 @@ class WorkforceEnv:
             )
         self._action_menu: str = action_menu
         self._menu_seed: str = ""
+        self._locked_actions: set[str] = set()
         self._state: dict[str, Any] = {}
         self._task_name: str = ""
         self._steps_taken: int = 0
@@ -151,6 +153,7 @@ class WorkforceEnv:
             )
 
         self._menu_seed = menu_seed
+        self._locked_actions = set()
         self._state = copy.deepcopy(TASKS[task_name])
         self._task_name = task_name
         self._steps_taken = 0
@@ -238,10 +241,10 @@ class WorkforceEnv:
 
         # ── Check for repeated action ───────────────────────────────────────
         action_key = action.to_key()
-        if action_key in self._state["previous_actions"]:
+        if action_key in self._locked_actions:
             return self._penalise(
                 result="repeated_action",
-                error=f"Action '{action_key}' already performed.",
+                error=f"Action '{action.to_shown_key()}' already performed.",
                 reward_key="repeated_action",
             )
 
@@ -257,17 +260,20 @@ class WorkforceEnv:
         )
 
         # ── Record action in history ────────────────────────────────────────
-        # Only lock out actions that SUCCEEDED or hit penalties we want to
-        # prevent repeating. Actions that failed with recoverable errors
-        # (like "event not fired yet", "dependency not met") should NOT be
-        # blocked from future retry — the agent may need to call them later
-        # when conditions change.
-        RECORDED_RESULTS = {
+        # Only lock out actions that SUCCEEDED or were malformed. Actions that
+        # failed because they came too early ("event not fired yet",
+        # "dependency not met", finalize_case with blockers left) must stay
+        # open — the agent may need them later when conditions change.
+        LOCKING_RESULTS = {
             "success",              # succeeded — legitimately done
-            "rule_violation",       # hit a rule trap — don't let agent retry the same mistake
             "invalid_action",       # malformed — don't spam it
         }
-        if result in RECORDED_RESULTS:
+        if result in LOCKING_RESULTS:
+            self._locked_actions.add(action_key)
+            self._state["previous_actions"].append(action_key)
+        elif result == "rule_violation" and action_key not in self._state["previous_actions"]:
+            # Not locked, and penalised on every attempt, but listed once: the
+            # graders look violations up here and count each listed junk action.
             self._state["previous_actions"].append(action_key)
 
         # ── Update progress ─────────────────────────────────────────────────
@@ -646,7 +652,7 @@ class WorkforceEnv:
         if action.target not in ("", "all"):
             return (
                 "invalid_action",
-                f"finalize_case target must be '' or 'all', got '{action.target}'",
+                f"finalize_case target must be '' or 'all', got '{shown_name(action.target)}'",
                 {},
             )
 
@@ -679,7 +685,7 @@ class WorkforceEnv:
         """Return error string if action is structurally invalid, else None."""
         if action.action_type not in VALID_ACTION_TYPES:
             return (
-                f"Unknown action_type '{action.action_type}'. "
+                f"Unknown action_type '{shown_name(action.action_type)}'. "
                 f"Valid: {sorted(VALID_ACTION_TYPES)}"
             )
 
@@ -688,7 +694,7 @@ class WorkforceEnv:
                 return "Document actions require a non-empty target"
             if action.target not in VALID_DOCUMENTS:
                 return (
-                    f"Unknown document '{action.target}'. "
+                    f"Unknown document '{shown_name(action.target)}'. "
                     f"Valid: {sorted(VALID_DOCUMENTS)}"
                 )
 

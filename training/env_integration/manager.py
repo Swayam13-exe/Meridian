@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 from typing import List
 
+from env.models import cut_name
 from training.env_integration.projection import format_action
 from training.env_integration.prompts import build_step_prompt
 
@@ -97,9 +98,10 @@ class MeridianEnvironmentManager(EnvironmentManagerBase):
             a_type, target = actions[i]
             # The history shows each move the way the model has to write it (see
             # format_action), so a reply that could not be parsed reads as
-            # {"action_type": "malformed_response", "target": ""}.
+            # {"action_type": "malformed_response", "target": ""}. Names are cut to
+            # MAX_SHOWN_CHARS here only; the environment got them whole.
             self._history[i].append({
-                "action": format_action(a_type, target),
+                "action": format_action(cut_name(a_type), cut_name(target)),
                 "result": text_obs[i].splitlines()[0] if text_obs[i] else "",
             })
             self._step_counts[i] += 1
