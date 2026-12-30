@@ -14,7 +14,7 @@
 #
 # Settings you can override with environment variables (defaults are the proof-of-concept values):
 #   TOTAL_STEPS=15  CASES_PER_STEP=4  GROUP_SIZE=2  MAX_EPISODE_STEPS=20  VAL_CASES=4
-#   SEED=0  RUN_TAG=poc15  GPU_MEM_UTIL=0.3  ENGINE=vllm
+#   SEED=0  RUN_TAG=poc15  GPU_MEM_UTIL=0.3  ENGINE=vllm  ACTION_MENU=filtered (or full)
 # CKPT_ROOT is required (no default): the script stops if it is not set.
 # Extra arguments are passed on to Hydra as overrides.
 
@@ -33,6 +33,10 @@ RUN_TAG=${RUN_TAG:-poc15}
 : "${CKPT_ROOT:?CKPT_ROOT is not set. Set it to the folder that holds your runs, for example /content/drive/MyDrive/meridian_runs}"
 GPU_MEM_UTIL=${GPU_MEM_UTIL:-0.3}
 ENGINE=${ENGINE:-vllm}
+# "filtered" lists only the actions that are useful now; "full" lists every action of the case, so the model
+# has to work out the order itself. Give a "full" run its own RUN_TAG: the run folder is named after the tag
+# only, so with the same tag it would resume the checkpoints of the "filtered" run.
+ACTION_MENU=${ACTION_MENU:-filtered}
 # Do NOT add actor_rollout_ref.rollout.seed here. verl copies every rollout setting whose name matches a vLLM
 # sampling argument into each request, so a seed would become a fixed per-request seed: identical prompts
 # would then get identical answers, within a group and from step to step (the 3-step GiGPO check showed it).
@@ -128,6 +132,7 @@ python3 -m verl.trainer.main_ppo \
     env.rollout.n=$GROUP_SIZE \
     env.resources_per_worker.num_cpus=0.1 \
     +env.meridian.task_pool=[easy,medium,hard,crisis] \
+    +env.meridian.action_menu=$ACTION_MENU \
     +ray_init.runtime_env.working_dir=$REPO_ROOT \
     +ray_init.runtime_env.worker_process_setup_hook=training.patch_env_registry.apply_patch \
     trainer.critic_warmup=0 \

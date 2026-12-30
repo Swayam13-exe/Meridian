@@ -48,6 +48,7 @@ CHANGED_FROM_SMOKE = {
 }
 ADDED_TO_SMOKE = {
     "trainer.default_local_dir", "trainer.max_actor_ckpt_to_keep", "trainer.resume_mode", "trainer.total_training_steps",
+    "env.meridian.action_menu",
 }
 
 
@@ -139,11 +140,13 @@ def test_default_values_are_the_proof_of_concept_values():
         assert d["MAX_EPISODE_STEPS"] == "20", name
         assert d["VAL_CASES"] == "4", name
         assert d["GPU_MEM_UTIL"] == "0.3", name
+        assert d["ACTION_MENU"] == "filtered", name
         o = overrides(path)
         assert o["trainer.save_freq"] == "1" and o["trainer.resume_mode"] == "auto", name
         assert o["trainer.test_freq"] == "$TOTAL_STEPS", name        # validate only after the last step
         assert o["trainer.total_training_steps"] == "$TOTAL_STEPS", name
         assert o["trainer.max_actor_ckpt_to_keep"] == "2", name
+        assert o["env.meridian.action_menu"] == "$ACTION_MENU", name
 
 
 # ---------------------------------------------------------------- running the scripts with a fake trainer
@@ -213,7 +216,7 @@ def test_first_launch_asks_for_the_baseline_validation_and_sets_up_the_run():
         for want in ("data.train_batch_size=4", "data.val_batch_size=4", "env.rollout.n=2", "env.max_steps=20",
                      "env.seed=0", "trainer.total_training_steps=15", "trainer.test_freq=15", "trainer.save_freq=1",
                      "trainer.resume_mode=auto", f"trainer.experiment_name={exp}", f"trainer.default_local_dir={ckpt_dir}",
-                     "actor_rollout_ref.rollout.gpu_memory_utilization=0.3"):
+                     "actor_rollout_ref.rollout.gpu_memory_utilization=0.3", "+env.meridian.action_menu=filtered"):
             assert want in args, f"{os.path.basename(script)}: missing {want}"
         # one data row per case per step, so one pass over the data is exactly 15 steps
         data_dir = os.path.join(sb.home, "data", "meridian_poc15")
@@ -262,6 +265,15 @@ def test_environment_overrides_and_extra_arguments_reach_the_trainer():
     assert len(pd.read_parquet(os.path.join(sb.home, "data", "meridian_rehearsal", "train.parquet"))) == 4
     assert os.path.isdir(os.path.join(sb.ckpt_root, "grpo_rehearsal"))
     sb.tmp.cleanup()
+
+
+def test_action_menu_reaches_the_trainer_the_same_way_for_both_algorithms():
+    for script in (GRPO, GIGPO):
+        sb = Sandbox()
+        proc, args = sb.run(script, {"ACTION_MENU": "full"})
+        assert proc.returncode == 0, proc.stderr[-800:]
+        assert [a for a in args if "action_menu" in a] == ["+env.meridian.action_menu=full"], os.path.basename(script)
+        sb.tmp.cleanup()
 
 
 def test_no_rollout_seed_is_passed_to_the_engine():
@@ -366,6 +378,7 @@ if __name__ == "__main__":
         test_a_second_launch_resumes_clears_leftovers_and_skips_the_baseline_validation,
         test_a_tracker_that_points_nowhere_counts_as_a_fresh_start,
         test_environment_overrides_and_extra_arguments_reach_the_trainer,
+        test_action_menu_reaches_the_trainer_the_same_way_for_both_algorithms,
         test_no_rollout_seed_is_passed_to_the_engine,
         test_the_scripts_refuse_to_start_without_ckpt_root,
         test_a_failing_trainer_fails_the_script,

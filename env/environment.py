@@ -12,6 +12,7 @@ Implements the full OpenEnv interface:
 from __future__ import annotations
 
 import copy
+import hashlib
 import uuid
 from typing import Any
 
@@ -85,6 +86,17 @@ NO_TARGET_ACTIONS: set[str] = {
     "finalize_case",
 }
 
+# How the observation lists actions: "filtered" shows only the ones that are useful right now,
+# "full" shows every action of the case, whether or not it is valid right now.
+ACTION_MENUS: tuple[str, ...] = ("filtered", "full")
+
+# Actions that take a document or a country of the case as target. In the full menu every other
+# entry of VALID_ACTION_TYPES is listed without a target, so a new action type cannot be missed.
+DOCUMENT_ACTIONS: tuple[str, ...] = ("request_document", "verify_document")
+COMPLIANCE_ACTIONS: tuple[str, ...] = (
+    "set_payroll", "set_tax_id", "set_shadow_payroll", "set_pdpa",
+)
+
 
 # ---------------------------------------------------------------------------
 # Environment class
@@ -101,7 +113,13 @@ class WorkforceEnv:
         steps_taken reaches MAX_STEPS   → status="failed",  done=True
     """
 
-    def __init__(self) -> None:
+    def __init__(self, action_menu: str = "filtered") -> None:
+        if action_menu not in ACTION_MENUS:
+            raise ValueError(
+                f"Unknown action_menu '{action_menu}'. Valid: {list(ACTION_MENUS)}"
+            )
+        self._action_menu: str = action_menu
+        self._menu_seed: str = ""
         self._state: dict[str, Any] = {}
         self._task_name: str = ""
         self._steps_taken: int = 0
@@ -115,12 +133,14 @@ class WorkforceEnv:
     # Public OpenEnv interface
     # -----------------------------------------------------------------------
 
-    def reset(self, task_name: str = "easy") -> Observation:
+    def reset(self, task_name: str = "easy", menu_seed: str = "") -> Observation:
         """
         Start a new episode for the given task.
 
         Args:
             task_name: One of "easy", "medium", "hard", "crisis".
+            menu_seed: Decides the order of the "full" action menu for this
+                episode. Ignored when the menu is "filtered".
 
         Returns:
             Observation with the initial state and available actions.
@@ -130,6 +150,7 @@ class WorkforceEnv:
                 f"Unknown task '{task_name}'. Valid tasks: {list(TASKS.keys())}"
             )
 
+        self._menu_seed = menu_seed
         self._state = copy.deepcopy(TASKS[task_name])
         self._task_name = task_name
         self._steps_taken = 0
@@ -805,12 +826,32 @@ class WorkforceEnv:
         """Construct the Observation returned to the agent after every step."""
         return Observation(
             state=self._dict_to_model(),
-            available_actions=self._get_available_actions(),
+            available_actions=(
+                self._get_full_menu() if self._action_menu == "full"
+                else self._get_available_actions()
+            ),
             current_blockers=self._get_blockers(),
             last_action_result=self._last_action_result,
             last_action_error=self._last_action_error,
             steps_taken=self._steps_taken,
             done=self._done,
+        )
+
+    def _get_full_menu(self) -> list[str]:
+        """
+        Every action of the current case, valid now or not. Format: 'action_type:target'
+
+        Sorting by a hash of (menu_seed, action) gives an order that says nothing about the
+        solution, never changes within an episode, and is the same for every episode with the
+        same menu_seed. A document that joins the case later (crisis task) slots in without
+        moving the others.
+        """
+        actions = [f"{a}:{doc}" for a in DOCUMENT_ACTIONS for doc in self._state.get("documents", {})]
+        actions += [f"{a}:{country}" for a in COMPLIANCE_ACTIONS for country in self._state.get("countries", [])]
+        actions += VALID_ACTION_TYPES.difference(DOCUMENT_ACTIONS, COMPLIANCE_ACTIONS)
+        return sorted(
+            actions,
+            key=lambda action: hashlib.sha256(f"{self._menu_seed}|{action}".encode()).digest(),
         )
 
     def _get_available_actions(self) -> list[str]:

@@ -29,7 +29,9 @@ are right, not merely that it runs:
      temperature (including 0) win over the global one, and converts its output
      correctly (checked against a fake engine: no GPU needed).
  12. The GPU probe parser and the "no GPU" path behave.
- 13. The CLI (--dry-run) runs end to end, writes valid JSON, a text report and a
+ 13. --action-menu reaches the prompts, the report names the mode, and the random-pick baseline
+     is measured for that mode and move cap and printed next to the model's success rate.
+ 14. The CLI (--dry-run) runs end to end, writes valid JSON, a text report and a
      raw-responses file, creates a missing output folder up front, and keeps the
      results of finished settings if a later one crashes.
 
@@ -56,6 +58,8 @@ _repo_root = os.getcwd()
 sys.path.insert(0, _repo_root)
 
 from training import preflight_generation as pf
+
+pf.BASELINE_EPISODES = 100      # the real 1000 per task would add seconds to every test that runs the CLI
 
 EASY_WIN = [
     ("request_document", "passport"), ("request_document", "visa"),
@@ -620,7 +624,7 @@ def test_report_has_every_section_and_aligned_columns():
     assert s_bigger["overall"]["steps"] == 20 and s["overall"]["steps"] == 12
 
     info = {"model": "m", "tasks": "easy,crisis", "replicas": 2, "max_steps": 3, "history_length": 5,
-            "temperature": 1.0, "gpu": "(none)", "dtype": "x", "max_prompt_length": 2048}
+            "temperature": 1.0, "gpu": "(none)", "dtype": "x", "max_prompt_length": 2048, "action_menu": "filtered"}
     report = pf.format_report([s, s_bigger], [result, bigger], info)
     lines = report.splitlines()
     task_rows = [ln for ln in lines if ln.startswith(long_name + "  ") and ("easy" in ln or "crisis" in ln)]
@@ -793,6 +797,67 @@ def test_vllm_adapter_with_fake_engine():
 # ---------------------------------------------------------------------------
 # The command line
 # ---------------------------------------------------------------------------
+
+def test_action_menu_reaches_the_prompts():
+    from training.env_integration.envs import FULL_MENU_NOTE
+    for menu in ("filtered", "full"):
+        tok = RecordingTokenizer()
+        result = run(pf.Setting("s", 64), rambling, ["easy", "crisis"], max_steps=2, tokenizer=tok, action_menu=menu)
+        assert result["action_menu"] == menu and len(tok.user_messages()) == 8
+        for message in tok.user_messages():
+            assert (FULL_MENU_NOTE in message) == (menu == "full")
+            assert ('"finalize_case"' in message) == (menu == "full")
+        # nothink-json-512 rewrites leftover shorthand; a full menu is JSON already and must pass through
+        assert all(pf.actions_as_json(m) == m for m in tok.user_messages())
+
+def test_random_baseline_measures_the_requested_mode_and_move_cap():
+    def baseline(tasks, max_steps, menu, **kw):
+        return pf.random_pick_baseline(tasks, max_steps, menu, show_progress=False, **{"episodes": 200, **kw})
+    # the filtered list nearly solves the task by itself, and only within enough moves (the shortest easy case takes 12)
+    easy = baseline(["easy"], 15, "filtered")
+    assert easy == {"per_task": {"easy": 1.0}, "overall": 1.0, "episodes_per_task": 200}
+    assert baseline(["easy"], 11, "filtered")["overall"] == 0.0
+    both = baseline(["easy", "medium"], 15, "filtered")
+    assert 0.1 < both["per_task"]["medium"] < 0.45, both
+    assert abs(both["overall"] - (1.0 + both["per_task"]["medium"]) / 2) < 1e-9
+    assert both == baseline(["easy", "medium"], 15, "filtered"), "the baseline must be reproducible"
+    assert baseline(["easy", "medium"], 20, "full")["overall"] < 0.02
+
+def test_action_menu_flag_end_to_end():
+    assert pf.parse_args([]).action_menu == "filtered"
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            pf.parse_args(["--action-menu", "everything"])
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("an unknown --action-menu was accepted")
+
+    with tempfile.TemporaryDirectory() as d:
+        for menu in ("filtered", "full"):
+            out = os.path.join(d, menu + ".json")
+            argv = ["--dry-run", "--replicas", "2", "--max-steps", "20", "--no-progress", "--settings", "nothink-512",
+                    "--out", out, "--action-menu", menu]
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                assert pf.main(argv) == 0
+            data = json.load(open(out))
+            base, summary = data["random_baseline"], data["summaries"][0]
+            assert data["args"]["action_menu"] == menu
+            assert base == pf.random_pick_baseline(pf.ALL_TASKS, 20, menu, episodes=100, show_progress=False)
+            assert (base["overall"] > 0.9) == (menu == "filtered"), base
+            assert summary["overall"]["random_success"] == base["overall"]
+            assert {t: b["random_success"] for t, b in summary["per_task"].items()} == base["per_task"]
+            assert f"Random-pick baseline (action_menu={menu}, up to 20 moves)" in printed.getvalue()
+
+            report = open(os.path.join(d, menu + ".txt"), encoding="utf-8").read()
+            assert f"action_menu={menu}" in report
+            # the baseline sits in the column right after success, in both tables
+            for header, columns, value in ((pf.SUMMARY_HEADER, pf._COLUMNS, base["overall"]),
+                                           (pf.TASK_HEADER, pf._TASK_COLUMNS, base["per_task"]["easy"])):
+                names = [c for c, _ in columns]
+                assert names.index("random") == names.index("success") + 1
+                row = report.splitlines()[report.splitlines().index(header) + 2]
+                assert len(row) == len(header) and row.split()[names.index("random")] == pf._pct(value), row
 
 def test_unknown_task_is_rejected():
     expect_exit(lambda: pf.main(["--dry-run", "--tasks", "easy,bogus"]), "bogus")
@@ -967,6 +1032,9 @@ if __name__ == "__main__":
         test_gpu_probe_parsing_and_failure_modes,
         test_no_gpu_stops_before_loading_anything,
         test_vllm_adapter_with_fake_engine,
+        test_action_menu_reaches_the_prompts,
+        test_random_baseline_measures_the_requested_mode_and_move_cap,
+        test_action_menu_flag_end_to_end,
         test_unknown_task_is_rejected,
         test_empty_settings_are_rejected,
         test_output_paths_never_collide,

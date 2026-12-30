@@ -66,6 +66,10 @@ Metrics (per step unless noted):
                 of that task. GRPO/GiGPO learn from DIFFERENCES within a group; if
                 spread is ~0 every attempt looks the same and there is nothing to
                 learn from.
+  random        success rate of a policy that picks uniformly from the listed actions, on
+                the same tasks, with the same --action-menu and --max-steps (see
+                random_pick_baseline). Printed next to success: a model that does not beat
+                it has shown nothing beyond copying a line from the list.
   max_prompt    longest prompt seen, in tokens. The training scripts use
                 data.max_prompt_length=2048 with data.truncation='error', which makes
                 verl-agent raise a RuntimeError the first time a prompt is longer. A
@@ -77,6 +81,10 @@ WHY STEPS FAILED splits every step into exactly one outcome (see classify_respon
   never </action>), not_obj (tags, but not wrapping a {...} object, e.g. a bare
   string), bad_json (braces, but not JSON, e.g. single quotes), no_type (JSON without
   a usable "action_type"). Knowing WHICH of these dominates decides what to fix.
+
+--action-menu says which actions the prompt lists: "filtered" (default) only those that are
+useful now, "full" every action of the case in a shuffled order. It is the setting the
+training scripts take as ACTION_MENU.
 
 Files written: <out>.json (numbers), <out>.txt (the report), and
 <out>_responses.jsonl (every raw response, one per line, for digging afterwards).
@@ -90,6 +98,7 @@ Usage (on the GPU machine, from the repo root):
     python training/preflight_generation.py --max-steps 12 --replicas 2 --settings think-512,nothink-512   # quick look
     python training/preflight_generation.py --replicas 8 --settings nothink-512,nothink-512@0.7,nothink-fmt-512,nothink-ex-512
     python training/preflight_generation.py --model Qwen/Qwen3-1.7B --replicas 8 --settings nothink-512,nothink-fmt-512
+    python training/preflight_generation.py --action-menu full --max-steps 30 --replicas 8 --settings nothink-512
     python training/preflight_generation.py --dry-run     # no GPU/vLLM: tests the script itself
 If vLLM refuses to start, add --in-process (runs its engine inside this process,
 the way the training run does).
@@ -117,6 +126,8 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from env.environment import ACTION_MENUS, WorkforceEnv
+from env.models import Action
 from training.env_integration.envs import build_meridian_envs
 from training.env_integration.manager import MeridianEnvironmentManager
 from training.env_integration.projection import meridian_projection
@@ -130,6 +141,7 @@ except ImportError:  # pragma: no cover
 ALL_TASKS = ["easy", "medium", "hard", "crisis"]
 ENV_STEP_CAP = 35                 # WorkforceEnv.MAX_STEPS: the environment's own episode limit
 TRAIN_MAX_PROMPT_LENGTH = 2048    # data.max_prompt_length in the training scripts
+BASELINE_EPISODES = 1000          # random-pick episodes per task (the rate is then good to about +/-3 points)
 MAX_EXAMPLES = 3                  # raw examples kept per outcome, per setting
 PROMPT_TAIL_CHARS = 700           # how much of the end of the first prompt the report shows
 
@@ -306,12 +318,14 @@ def run_setting(
     max_prompt_length: int = TRAIN_MAX_PROMPT_LENGTH,
     seed: int = 0,
     show_progress: bool = True,
+    action_menu: str = "filtered",
 ) -> dict:
     """Play `replicas` episodes of every task with the base model, in lockstep,
     through the real manager. Returns raw per-step and per-episode records."""
     started = time.perf_counter()
     envs, task_names = build_meridian_envs(
-        seed=seed, env_num=len(tasks), group_n=replicas, task_pool=tasks, is_train=False
+        seed=seed, env_num=len(tasks), group_n=replicas, task_pool=tasks, is_train=False,
+        action_menu=action_menu,
     )
     config = SimpleNamespace(env=SimpleNamespace(history_length=history_length))
     manager = MeridianEnvironmentManager(envs, meridian_projection, config, task_pool=tasks)
@@ -385,11 +399,35 @@ def run_setting(
         "setting": setting.name, "max_tokens": setting.max_tokens, "temperature": setting.temperature,
         "chat_template_kwargs": dict(setting.chat_template_kwargs), "user_suffix": setting.user_suffix,
         "obs_transform": setting.obs_transform.__name__ if setting.obs_transform else None,
-        "max_prompt_length": max_prompt_length,
+        "max_prompt_length": max_prompt_length, "action_menu": action_menu,
         "seconds": time.perf_counter() - started,
         "episodes": episodes, "steps": steps, "samples": samples,
         "responses": responses, "prompt_tail": prompt_tail,
     }
+
+# ---------------------------------------------------------------------------
+# The random-pick baseline
+# ---------------------------------------------------------------------------
+
+def random_pick_baseline(tasks: List[str], max_steps: int, action_menu: str, seed: int = 0,
+                         episodes: int = BASELINE_EPISODES, show_progress: bool = True) -> dict:
+    """How often a policy that picks uniformly from the listed actions finishes a case within
+    `max_steps` moves: {"per_task": {task: rate}, "overall": mean over the tasks, "episodes_per_task": n}.
+    The model plays every task equally often, so the plain mean is what its success rate compares with."""
+    per_task = {}
+    for task in tqdm(tasks, desc="random-pick baseline", disable=not show_progress, leave=False):
+        rng = random.Random(f"{seed}/{task}")
+        env, wins = WorkforceEnv(action_menu=action_menu), 0
+        for _ in range(episodes):
+            obs = env.reset(task)
+            for _ in range(max_steps):
+                action_type, _, target = rng.choice(obs.available_actions).partition(":")
+                obs = env.step(Action(action_type=action_type, target=target)).observation
+                if obs.done:
+                    break
+            wins += obs.state.status == "success"
+        per_task[task] = wins / episodes
+    return {"per_task": per_task, "overall": statistics.fmean(per_task.values()), "episodes_per_task": episodes}
 
 # ---------------------------------------------------------------------------
 # Summarising
@@ -418,7 +456,8 @@ def _task_block(steps: List[dict], episodes: List[dict]) -> dict:
         "outcomes": {kind: _rate(steps, lambda s, kind=kind: s["category"] == kind) for kind in OUTCOMES},
     }
 
-def summarize(run: dict) -> dict:
+def summarize(run: dict, baseline: Optional[dict] = None) -> dict:
+    """baseline: what random_pick_baseline returned for the same tasks, menu and move cap."""
     steps, episodes = run["steps"], run["episodes"]
     overall = _task_block(steps, episodes)
 
@@ -427,6 +466,7 @@ def summarize(run: dict) -> dict:
         t_eps = [e for e in episodes if e["task"] == task]
         t_steps = [s for s in steps if s["task"] == task]
         per_task[task] = _task_block(t_steps, t_eps)
+        per_task[task]["random_success"] = baseline["per_task"][task] if baseline else None
         rewards = [e["reward"] for e in t_eps]
         spreads.append(statistics.pstdev(rewards) if len(rewards) >= 2 else 0.0)
         wins = sum(1 for e in t_eps if e["won"])
@@ -440,6 +480,7 @@ def summarize(run: dict) -> dict:
     failures = {kind: share for kind, share in overall["outcomes"].items() if kind != "valid" and share > 0}
     overall["top_failure"] = max(failures.items(), key=lambda kv: kv[1]) if failures else None
     overall["seconds"] = run["seconds"]
+    overall["random_success"] = baseline["overall"] if baseline else None
     return {"setting": run["setting"], "max_tokens": run["max_tokens"],
             "max_prompt_length": run.get("max_prompt_length", TRAIN_MAX_PROMPT_LENGTH),
             "overall": overall, "per_task": per_task}
@@ -502,12 +543,12 @@ NAME_WIDTH = 24   # fits the longest default name plus "@" and any temperature: 
 
 _COLUMNS: List[Tuple[str, int]] = [
     ("setting", NAME_WIDTH), ("steps", 6), ("fmt_valid", 9), ("env_ok", 7), ("truncated", 9), ("tok/resp", 8),
-    ("progress", 8), ("ep_reward", 9), ("success", 7), ("spread", 6), ("max_prompt", 10), ("time", 6),
+    ("progress", 8), ("ep_reward", 9), ("success", 7), ("random", 6), ("spread", 6), ("max_prompt", 10), ("time", 6),
 ]
 
 _TASK_COLUMNS: List[Tuple[str, int]] = [
     ("setting", NAME_WIDTH), ("task", 6), ("steps", 6), ("fmt_valid", 9), ("env_ok", 7),
-    ("truncated", 9), ("ep_reward", 9), ("success", 7),
+    ("truncated", 9), ("ep_reward", 9), ("success", 7), ("random", 6),
 ]
 
 _OUTCOME_SHORT = {
@@ -533,7 +574,7 @@ def summary_line(s: dict) -> str:
     return _row([
         s["setting"], str(o["steps"]), _pct(o["format_valid"]), _pct(o["env_ok_given_valid"]),
         _pct(o["truncated"]), f"{o['mean_tokens']:.0f}", _pct(o["progress"]),
-        f"{o['mean_episode_reward']:.2f}", _pct(o["success"]), f"{o['reward_spread']:.2f}",
+        f"{o['mean_episode_reward']:.2f}", _pct(o["success"]), _pct(o["random_success"]), f"{o['reward_spread']:.2f}",
         str(o["max_prompt_tokens"]), f"{o['seconds'] / 60:.1f}m",
     ])
 
@@ -561,6 +602,7 @@ def format_report(summaries: List[dict], runs: List[dict], args_info: dict) -> s
     out.append(f"model={args_info['model']}  tasks={args_info['tasks']}  replicas/task={args_info['replicas']}  "
                f"max_steps={args_info['max_steps']}  history={args_info['history_length']}  "
                f"temperature={args_info['temperature']} (a setting named ...@T overrides it)")
+    out.append(f"action_menu={args_info['action_menu']}  (filtered = only the actions useful now, full = every action of the case)")
     out.append(f"gpu={args_info['gpu']}  dtype={args_info['dtype']}  max_prompt_length={args_info['max_prompt_length']}")
     out.append(rule)
     out.append(SUMMARY_HEADER)
@@ -592,7 +634,7 @@ def format_report(summaries: List[dict], runs: List[dict], args_info: dict) -> s
         for task, b in s["per_task"].items():
             out.append(_row([
                 s["setting"], task, str(b["steps"]), _pct(b["format_valid"]), _pct(b["env_ok_given_valid"]),
-                _pct(b["truncated"]), f"{b['mean_episode_reward']:.2f}", _pct(b["success"]),
+                _pct(b["truncated"]), f"{b['mean_episode_reward']:.2f}", _pct(b["success"]), _pct(b["random_success"]),
             ], _TASK_COLUMNS))
 
     out.append("")
@@ -628,6 +670,8 @@ def format_report(summaries: List[dict], runs: List[dict], args_info: dict) -> s
         out.append(f"  * Sampling noise: with {fewest} steps in the smallest setting, a rate near 50% is uncertain by about +/-{margin:.0f}")
         out.append("    points (95%, and steps within an episode are not independent, so allow a little more). Gaps smaller")
         out.append("    than that between two settings are not evidence of anything; only act on clear differences.")
+    out.append(f"  * random = success of picking uniformly from the listed actions: same tasks, same {args_info['max_steps']}-move cap, same")
+    out.append(f"    action_menu ({args_info['action_menu']}). success has to be clearly above it before it says anything about the model.")
     out.append("  * spread near 0 means all attempts at a task look alike, so group-relative methods (GRPO, GiGPO) get no signal.")
     out.append("  * progress > 0 means the model is already earning milestone rewards without any training.")
     out.append("  * ep_reward is the environment's reward only; training also subtracts 0.1 per invalid action.")
@@ -774,6 +818,8 @@ def parse_args(argv=None):
     p.add_argument("--tasks", default=",".join(ALL_TASKS))
     p.add_argument("--replicas", type=int, default=4, help="episodes per task (also the GRPO/GiGPO group size to emulate)")
     p.add_argument("--max-steps", type=int, default=ENV_STEP_CAP, help=f"steps per episode (the environment itself ends episodes at {ENV_STEP_CAP})")
+    p.add_argument("--action-menu", choices=ACTION_MENUS, default="filtered",
+                   help="which actions the prompt lists: only the useful ones, or every action of the case (ACTION_MENU in the training scripts)")
     p.add_argument("--history-length", type=int, default=5, help="match env.history_length in the training script")
     p.add_argument("--max-prompt-length", type=int, default=TRAIN_MAX_PROMPT_LENGTH, help="match data.max_prompt_length in the training script")
     p.add_argument("--temperature", type=float, default=1.0, help="rollout temperature for settings without an @T (training default: 1.0)")
@@ -839,10 +885,15 @@ def main(argv=None) -> int:
         "settings": [s.name for s in settings],
         "tasks": ",".join(tasks), "replicas": args.replicas, "max_steps": args.max_steps,
         "history_length": args.history_length, "max_prompt_length": args.max_prompt_length,
-        "temperature": args.temperature,
+        "temperature": args.temperature, "action_menu": args.action_menu,
         "gpu": (f"{gpu['name']} ({gpu['total_gb']} GB, compute {gpu['major']}.{gpu['minor']})" if gpu else "(none)"),
         "dtype": getattr(generate_fn, "dtype", "?"),
     }
+    baseline = random_pick_baseline(tasks, args.max_steps, args.action_menu, seed=args.seed,
+                                    episodes=BASELINE_EPISODES, show_progress=not args.no_progress)
+    print(f"Random-pick baseline (action_menu={args.action_menu}, up to {args.max_steps} moves): "
+          f"{_pct(baseline['overall'])} success  "
+          + "  ".join(f"{task} {_pct(rate)}" for task, rate in baseline["per_task"].items()))
     print(f"Running {len(settings)} setting(s) x {n_episodes} episodes "
           f"(up to {args.max_steps} steps each). Each row prints as soon as it finishes.\n")
     print(SUMMARY_HEADER)
@@ -860,8 +911,9 @@ def main(argv=None) -> int:
         run = run_setting(setting, generate_fn, tokenizer, tasks=tasks, replicas=args.replicas,
                           max_steps=args.max_steps, history_length=args.history_length,
                           max_prompt_length=args.max_prompt_length,
-                          seed=args.seed, show_progress=not args.no_progress)
-        summary = summarize(run)
+                          seed=args.seed, show_progress=not args.no_progress,
+                          action_menu=args.action_menu)
+        summary = summarize(run, baseline)
         runs.append(run)
         summaries.append(summary)
         print(summary_line(summary), flush=True)
@@ -869,7 +921,7 @@ def main(argv=None) -> int:
             for r in run["responses"]:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
         with _open_utf8(json_path, "w") as f:  # rewritten after every setting, too
-            json.dump({"args": args_info, "summaries": summaries,
+            json.dump({"args": args_info, "random_baseline": baseline, "summaries": summaries,
                        "warnings": {s["setting"]: diagnose(s) for s in summaries},
                        "samples": {r["setting"]: r["samples"] for r in runs},
                        "prompt_tails": {r["setting"]: r["prompt_tail"] for r in runs},

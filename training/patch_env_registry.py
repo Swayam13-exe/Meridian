@@ -48,12 +48,15 @@ def _make_meridian_envs(config):
     group_n = config.env.rollout.n if config.env.rollout.n > 0 else 1
 
     task_pool = list(config.env.meridian.task_pool)
+    # Which actions the prompt lists: "filtered" or "full" (see WorkforceEnv). The smoke scripts do not set it.
+    action_menu = config.env.meridian.get("action_menu", "filtered")
 
     _envs, _train_tasks = build_meridian_envs(
         seed=config.env.seed,
         env_num=config.data.train_batch_size,
         group_n=group_n,
         task_pool=task_pool,
+        action_menu=action_menu,
         is_train=True,
     )
     _val_envs, _val_tasks = build_meridian_envs(
@@ -61,6 +64,7 @@ def _make_meridian_envs(config):
         env_num=config.data.val_batch_size,
         group_n=1,
         task_pool=task_pool,
+        action_menu=action_menu,
         is_train=False,
     )
 
